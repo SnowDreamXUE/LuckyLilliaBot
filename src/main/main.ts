@@ -2,6 +2,8 @@ import path from 'node:path'
 import { installHostLifecycle } from './hostLifecycle'
 import {
   redactStartupArgv,
+  pluginLaunchSources,
+  startupLaunchSettings,
   startupPluginConfigs,
   startupPluginError,
   startupPluginNames,
@@ -20,7 +22,7 @@ import { setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/
 import LoggerConsole from '@cordisjs/plugin-logger-console'
 import TimerService from '@cordisjs/plugin-timer'
 import ConfigService from './config'
-import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages } from './config/migrate'
+import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages, migrateWebuiToken } from './config/migrate'
 import { lockInstance } from './instanceLock'
 import { currentInstance, InstanceChoice } from '@/common/instance'
 import { configPaths } from '@/common/configPaths'
@@ -86,7 +88,7 @@ async function onLoad() {
   } catch (error) {
     return startupFailed(error)
   }
-  // Before the instance is picked: it may create the one `-q` points to (config-storage §9)
+  // Before the instance is picked: it may create instances (config-storage §9)
   migrateToInstances(ctx.logger('config'))
   let instance: InstanceChoice
   try {
@@ -95,6 +97,7 @@ async function onLoad() {
     // Under the lock, so two processes cannot both rewrite this instance's files
     // First: the migrations after it find the plugins by their new names
     migrateRenamedPackages(ctx.logger('config'))
+    migrateWebuiToken(ctx.logger('config'), instance.name)
     liftBuiltinSettings(ctx.logger('config'))
     renameNativeQQSettings(ctx.logger('config'))
     migrateExtractedPlugins(ctx.logger('config'))
@@ -114,6 +117,7 @@ async function onLoad() {
   const plugins = ctx.plugin(PluginService, {
     file: configPaths.plugins(),
     dataDir: configPaths.pluginData(),
+    hostDataDir: configPaths.sharedPluginData(),
     roots: [pluginDir, ...getPluginDirs().map(dir => path.resolve(dir))],
     hmr: isPluginHmr(),
     builtins: builtinPlugins,
@@ -137,13 +141,21 @@ async function onLoad() {
     ctx.parallel('llob/config-updated', config)
   })
 
-  if (requestedPlugins.length || requestedConfigs.length) {
-    try {
-      await plugins
-      await startRequestedPlugins(ctx, requestedPlugins, undefined, requestedConfigs)
-    } catch (error) {
-      return startupFailed(error)
-    }
+  // The launch flags and variables installed plugins declare (llbot.launch) are only known once the plugin service
+  // has scanned them
+  try {
+    await plugins
+    // What --plugin-config says goes last, so it wins over a plugin's own flag or variable for the same field
+    const warn = (message: string) => ctx.logger('startup-plugins').warn(message)
+    const sources = pluginLaunchSources(ctx)
+    const declared = startupLaunchSettings(sources, process.argv, warn)
+    // A package --plugin installs now declares its settings only once it is there
+    const known = new Set(sources.map(source => source.target))
+    const installedLaunch = (packages: readonly string[]) => startupLaunchSettings(
+      pluginLaunchSources(ctx).filter(source => packages.includes(source.target) && !known.has(source.target)), process.argv, warn)
+    await startRequestedPlugins(ctx, requestedPlugins, undefined, [...declared, ...requestedConfigs], installedLaunch)
+  } catch (error) {
+    return startupFailed(error)
   }
 
   // 只 log 不退出: 一个 orphaned rejection (如 sendMsg 提前 throw 后 echoP 的 timer) 不该拖垮整个进程

@@ -6,9 +6,10 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { configPaths } from '@/common/configPaths'
 import { DATA_DIR, LOG_DIR, STATE_DIR } from '@/common/globalVars'
 import { resolveInstance } from '@/common/instance'
-import { migrateToInstances } from '../config/migrate'
+import { migrateToInstances, migrateWebuiToken } from '../config/migrate'
 import { CoreUpdater, installDirOf, scheduleAutoCheck, updateBlocker } from '../coreUpdate'
 import { lockManager, runningInstances } from '../instanceLock'
 import { isSupervised, parentPidOf, RESTART_EXIT_CODE } from '../restart'
@@ -69,7 +70,7 @@ async function main() {
   registry.load()
   let explicitTarget: string | undefined
   try {
-    const choice = resolveInstance(argv, process.env, registry.instancesDir)
+    const choice = resolveInstance(argv, process.env)
     if (choice.reason !== '默认实例') explicitTarget = choice.name
   } catch (error) {
     log.error((error as Error).message)
@@ -93,7 +94,7 @@ async function main() {
     if (existing) return existing
     existing = new InstanceProcess(name, {
       core,
-      // What only names one account (-q, --protocol, ...) is for the instance the launch named
+      // What only one account's launch means (--ntqq-account, --plugin, ...) is for the instance the launch named
       args: () => (name === target ? [...args.shared, ...args.target] : args.shared),
       secret,
       output: (from, line, stream) => {
@@ -113,10 +114,9 @@ async function main() {
     return existing
   }
 
+  migrateWebuiToken({ info: (...parts) => log.info(parts.join(' ')), warn: (...parts) => log.warn(parts.join(' ')) }, target)
   const auth = new GatewayAuth({
-    file: path.join(DATA_DIR, 'webui_token.txt'),
-    migrateFrom: () => [...new Set([target, registry.defaultInstance(), ...registry.list()].filter((x): x is string => Boolean(x)))]
-      .map(name => path.join(registry.instancesDir, name, 'webui_token.txt')),
+    file: configPaths.webuiToken(),
     accessLog: path.join(LOG_DIR, 'webui_access.log'),
     log,
   })
