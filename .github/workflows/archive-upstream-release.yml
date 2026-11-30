@@ -16,7 +16,10 @@ jobs:
   archive:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          # Set this repository secret if the built-in token cannot push upstream tags that include workflow changes.
+          token: ${{ secrets.RELEASE_ARCHIVE_TOKEN || github.token }}
 
       - name: Archive latest upstream release
         shell: bash
