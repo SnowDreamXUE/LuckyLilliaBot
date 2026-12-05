@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import './styles/tokens.css';
 @import './styles/glass.css';
+@import './styles/low-resource.css';
 /* Builtin plugins' WebUI lives next to their code (plugin-host/builtins.tsx) */
 @source '../../../*/*/client/**/*.{ts,tsx}';
 
@@ -68,6 +69,15 @@
     @apply min-h-screen;
     position: relative;
     z-index: 1;
+  }
+
+  /* The page scrolls (wheel, touch, keys) without a scrollbar of its own; areas inside it keep theirs */
+  html {
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar {
+    display: none;
   }
 
   /* Overlay scrollbars, the way macOS draws them: no track, thumb only. */
@@ -542,5 +552,12 @@
   /* Numerals that hold their column in tables and log timestamps */
   .tnum {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer utilities {
+  /* Tailwind's scrollbar-none sets scrollbar-width; WebKit before it read that (Safari < 18.2) needs this too */
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
   }
 }

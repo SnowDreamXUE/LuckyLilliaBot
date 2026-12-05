@@ -47,7 +47,7 @@ export function apply(ctx) {
 这个示例直接使用 JavaScript，无需编译。SDK 由宿主提供，插件目录无需执行 `npm install`。若使用源码运行 Bot，环境准备见[准备仓库与 SDK](getting-started.md#准备仓库与-sdk)。
 
 1. 启动 Bot，在 WebUI「插件」的「本地安装」中，点击真实插件目录旁的「扫描」。
-   无头启动也可使用 `node llbot.js --plugin luckylillia-plugin-ping`：已有包直接信任并启用，缺少时从配置的 npm 源安装。参数可重复或用逗号分隔，并启用必需插件依赖；保留已有配置，详见[启动时安装并启用插件](publishing.md#启动时安装并启用插件)。
+   无头启动也可使用 `node llbot.js --plugin luckylillia-plugin-ping`：已有包直接信任并启用，缺少时按插件市场目录锁定的版本安装。参数可重复或用逗号分隔，并启用必需插件依赖；保留已有配置，详见[启动时安装并启用插件](publishing.md#启动时安装并启用插件)。
 2. 找到「Ping 示例」，完成信任确认并启用。
 3. 用另一个账号向已连接的 Bot 发送 `ping`，应收到 `pong`。官方机器人群聊中发送 `@机器人 ping`。
 
@@ -99,6 +99,7 @@ export function apply(ctx) {
 | 提供共享能力 | `Service` 子类 | 按服务需求 |
 | 页面、配置编辑器和插槽 | `@luckylillia/plugin-sdk/webui` | 浏览器模块 |
 | `HTTP API`、`webhook` | `ctx.webuiServer.route()` | `webuiServer` |
+| 给 Satori 客户端加内部接口 | `ctx.satori.internal()`，见 [Satori 内部接口](cross-platform.md#satori-内部接口) | `satori` |
 | 日志 | `ctx.logger('插件名')` | 无 |
 
 插件运行在 Bot 的 Node.js 进程中，没有沙箱。首次启用第三方插件需要用户信任；其 WebUI 模块随插件启用自动加载。配置、生效范围、消息顺序、插件多实例和热重载由宿主管理。
