@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import h from '@satorijs/element'
+import Schema from 'schemastery'
 import type { Context } from 'cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTestApp } from '@/universal/testing'
@@ -33,7 +34,7 @@ afterEach(async () => {
 describe('the plugin test kit', () => {
   it('runs a plugin\'s commands and middleware on the bot\'s own neutral layer', async () => {
     app = await createTestApp()
-    await app.ctx.plugin(Sample)
+    await app.ctx.use(Sample)
     const bot = app.bot()
     expect(await bot.receive('sign', { guildId: 'G1', userId: 'U1' })).toEqual(['签到成功：U1'])
     expect(await bot.receive('/sign')).toEqual(['签到成功：user'])
@@ -44,14 +45,14 @@ describe('the plugin test kit', () => {
 
   it('sends what a bot lacks as its fallback, and the rest as it is', async () => {
     app = await createTestApp()
-    await app.ctx.plugin(Sample)
+    await app.ctx.use(Sample)
     expect(await app.bot().receive('md')).toEqual(['<p><b>粗体</b></p>'])
     expect(await app.bot({ platform: 'qq', features: ['message.markdown'] }).receive('md')).toEqual(['<markdown>**粗体**</markdown>'])
   })
 
   it('answers a prompt with the next message of the user, and keeps the data directory until disposed', async () => {
     app = await createTestApp()
-    await app.ctx.plugin(Sample)
+    await app.ctx.use(Sample)
     const bot = app.bot()
     const quiz = bot.receive('quiz')
     await vi.waitFor(() => expect(bot.sent.at(-1)?.content).toBe('1 + 1 = ?'))
@@ -66,18 +67,53 @@ describe('the plugin test kit', () => {
 
   it('works the same once bundled into the SDK', async () => {
     app = await bundled.createTestApp()
-    await app.ctx.plugin(Sample)
+    await app.ctx.use(Sample)
     expect(await app.bot().receive('sign')).toEqual(['签到成功：user'])
   })
 
   it('keeps adjacent elements and command fallthrough in the published test kit', async () => {
     app = await bundled.createTestApp()
-    await app.ctx.plugin({ inject: ['commands'], apply(ctx: Context) {
+    await app.ctx.use({ inject: ['commands'], apply(ctx: Context) {
       ctx.command('inspect [content:text]').action(({ next }, content?: string) => content || next())
       ctx.on('bot/message', session => session.send('后续插件收到：' + session.content).then(() => {}))
     } })
     const bot = app.bot()
     expect(await bot.receive('/inspect<img src="https://example.com/picture.png"/>')).toEqual(['<img src="https://example.com/picture.png"/>'])
     expect(await bot.receive('/inspect')).toEqual(['后续插件收到：/inspect'])
+  })
+
+  it('runs a plugin that injects std:timer, as the SDK README has plugins do, and ends its timers with it', async () => {
+    app = await bundled.createTestApp()
+    let fired = 0
+    const armed = app.ctx.use({ inject: ['std:timer'], apply(ctx: Context) {
+      ctx.timeout(() => { fired++ }, 20)
+      ctx.timeout(() => { fired += 10 }, 20)
+    } })
+    await armed
+    await armed.dispose()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(fired).toBe(0)
+    const running = app.ctx.use({ inject: ['std:timer'], apply(ctx: Context) {
+      ctx.timeout(() => { fired++ }, 5)
+    } })
+    await running
+    await vi.waitFor(() => expect(fired).toBe(1))
+  })
+
+  it('gives the tools service, as the bot runs it, in the source and the published test kit', async () => {
+    for (const create of [createTestApp, bundled.createTestApp]) {
+      app = await create()
+      await app.ctx.use({ inject: ['tools'], apply(ctx: Context) {
+        ctx.tool({
+          name: 'shout', description: 'Upper-cases text', parameters: Schema.object({ text: Schema.string().required() }),
+          async execute({ text }: { text: string }) { return { content: text.toUpperCase() } },
+        })
+      } })
+      expect(app.ctx.tools.specs().map(spec => spec.name)).toEqual(['shout'])
+      const signal = new AbortController().signal
+      expect(await app.ctx.tools.get('shout')!.execute({ text: 'hi' }, { session: { chat: 'test:bot/channel' }, signal })).toEqual({ content: 'HI' })
+      await app.dispose()
+      app = undefined
+    }
   })
 })

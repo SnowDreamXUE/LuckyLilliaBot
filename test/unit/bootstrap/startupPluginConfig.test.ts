@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import Schema from 'schemastery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PluginService, { type BuiltinPlugin } from '@/plugin/host'
@@ -68,8 +68,8 @@ describe('applying --plugin-config during startup', () => {
     }))
 
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(PluginService, {
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, {
       file: pluginsFile,
       dataDir: path.join(dir, 'plugin-data'),
       roots: [path.join(dir, 'plugins')],
@@ -117,8 +117,8 @@ describe('applying --plugin-config during startup', () => {
     }))
 
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(PluginService, {
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, {
       file: pluginsFile,
       dataDir: path.join(dir, 'plugin-data'),
       roots: [root],
@@ -191,8 +191,8 @@ describe('applying --plugin-config during startup', () => {
       entries: [{ id: 'sat00001', name: 'builtin:satori', disabled: true }],
     }))
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(PluginService, {
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, {
       file: pluginsFile,
       dataDir: path.join(dir, 'plugin-data'),
       roots: [path.join(dir, 'plugins')],
@@ -202,8 +202,36 @@ describe('applying --plugin-config during startup', () => {
 
     const configs = startupPluginConfigs(['--plugin-config', 'satori:prt=5500'])
     await expect(startRequestedPlugins(ctx, [], undefined, configs))
-      .rejects.toThrow(/没有配置项「prt」.*port（监听端口）/)
+      .rejects.toThrow(/没有配置项 prt.*port（监听端口）/)
     const status = ctx.plugins.list().find(item => item.name === 'builtin:satori')
     expect(status?.disabled).toBe(true)
+  })
+
+  it('does not trigger auto-update recovery when --plugin-config fails validation', async () => {
+    const root = path.join(dir, 'plugins')
+    const pkgName = '@example/cfg-check'
+    writePackage(root, pkgName, `
+      import Schema from 'schemastery'
+      export const Config = Schema.object({ port: Schema.natural().default(3000) })
+      export function apply() {}
+    `)
+
+    ctx = new Context()
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, {
+      file: path.join(dir, 'plugins.json'),
+      dataDir: path.join(dir, 'plugin-data'),
+      roots: [root],
+      trust: true,
+    })
+
+    const installer = {
+      ensureRequested: vi.fn(async () => ({ names: [pkgName], installed: [] })),
+      updateRequested: vi.fn(async () => undefined),
+    }
+
+    const configs = startupPluginConfigs(['--plugin-config', `${pkgName}:badField=123`])
+    await expect(startRequestedPlugins(ctx, [pkgName], installer, configs)).rejects.toThrow(/badField/)
+    expect(installer.updateRequested).not.toHaveBeenCalled()
   })
 })

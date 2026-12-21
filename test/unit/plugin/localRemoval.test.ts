@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import PluginService from '@/plugin/host'
 import { createPluginRoutes } from '@/plugin/internal/service/webui/BE/routes/plugins'
@@ -24,8 +24,8 @@ async function boot(instance: string, roots = [root]) {
   const ctx = new Context()
   contexts.push(ctx)
   const file = path.join(work, `${instance}.json`)
-  await ctx.plugin(TimerService)
-  await ctx.plugin(PluginService, { file, roots, instance })
+  await ctx.use(TimerService)
+  await ctx.use(PluginService, { file, roots, instance })
   return { ctx, file }
 }
 

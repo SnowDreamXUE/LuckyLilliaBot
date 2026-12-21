@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import PluginService from '@/plugin/host'
 
@@ -27,8 +27,8 @@ const newDir = () => path.join(root, '@luckylillia-dev', 'plugin-aiprovider')
 async function boot() {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(TimerService)
-  await ctx.plugin(PluginService, { file: path.join(work, 'plugins.json'), roots: [root], instance: 'renamed' })
+  await ctx.use(TimerService)
+  await ctx.use(PluginService, { file: path.join(work, 'plugins.json'), roots: [root], instance: 'renamed' })
   return ctx
 }
 

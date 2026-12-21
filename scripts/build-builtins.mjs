@@ -28,9 +28,11 @@ for (const category of await readdir(internal, { withFileTypes: true })) {
 
 // This scope contains generated builtin packages only. Clear it so removed or extracted entries cannot ship
 // again through stale output from an earlier build.
-const scopeOutput = path.resolve(destination, '@luckylillia')
-if (!isInside(destination, scopeOutput) || scopeOutput === destination) throw new Error('Unsafe builtin output scope')
-await rm(scopeOutput, { recursive: true, force: true })
+for (const scope of ['@luckylillia', '@luckylillia-dev']) {
+  const scopeOutput = path.resolve(destination, scope)
+  if (!isInside(destination, scopeOutput) || scopeOutput === destination) throw new Error('Unsafe builtin output scope')
+  await rm(scopeOutput, { recursive: true, force: true })
+}
 
 for (const dir of entries) {
   const manifest = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'))
@@ -39,8 +41,9 @@ for (const dir of entries) {
   // Only this verified package output is cleared; otherwise old client chunks survive a rebuild and npm pack.
   await rm(out, { recursive: true, force: true })
   await mkdir(path.join(out, 'lib'), { recursive: true })
-  const owns = file => isInside(dir, file)
-    || (manifest.llbot.builtin.entry === 'builtin:commands' && file === path.join(root, 'src/universal/commands.ts'))
+  // These live in src/universal, where the SDK's test app imports them too, but ship in their entry's package
+  const universal = { 'builtin:commands': 'src/universal/commands.ts', 'builtin:tools': 'src/universal/tools.ts' }[manifest.llbot.builtin.entry]
+  const owns = file => isInside(dir, file) || (!!universal && file === path.join(root, universal))
   const backend = await bundle({
     absWorkingDir: root, entryPoints: [path.join(dir, 'builtin.ts')], outfile: path.join(out, 'lib/index.js'),
     bundle: true, platform: 'node', format: 'esm', target: 'node22', packages: 'external', metafile: true,
@@ -76,13 +79,13 @@ for (const dir of entries) {
       absWorkingDir: root, entryPoints: [client], outfile: path.join(out, 'lib/client/module.js'), bundle: true,
       platform: 'browser', format: 'esm', target: 'es2022', jsx: 'automatic', minify: true,
       loader: { '.png': 'dataurl', '.jpg': 'dataurl', '.jpeg': 'dataurl', '.webp': 'dataurl', '.svg': 'dataurl' },
-      nodePaths: [path.join(fe, 'node_modules')],
+      nodePaths: [path.join(fe, 'node_modules'), path.join(root, 'node_modules')],
       external: ['react', 'react/*', 'react-dom', 'react-dom/*', '@luckylillia-dev/plugin-sdk/webui'],
       define: { 'process.env.NODE_ENV': '"production"' },
     })
     // An independently updated client can use utility classes that the older shell never compiled.
     // Ship only its Tailwind utilities, leaving the host's reset and semantic component styles intact.
-    const tailwindDir = path.join(fe, 'node_modules/tailwindcss').split(path.sep).join('/')
+    const tailwindDir = path.dirname(requireFrontend.resolve('tailwindcss/package.json')).split(path.sep).join('/')
     const css = '@import "' + tailwindDir + '/theme.css" layer(theme);\n'
       + '@import "' + tailwindDir + '/utilities.css" layer(utilities) source(none);\n'
       + '@source "' + path.join(dir, 'client').split(path.sep).join('/') + '";\n'

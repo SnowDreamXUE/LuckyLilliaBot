@@ -81,6 +81,24 @@ describe('central command permissions', () => {
     expect(await official.receive('restricted', { userId: '12345' })).toEqual(['ready'])
   })
 
+  it('exposes the owner check to plugins with the same platform rules', async () => {
+    app.commands.owners = ['luckylillia:12345', '777']
+    const { commands } = app.ctx
+    expect(commands.isOwner({ platform: 'ntqq', userId: '12345' })).toBe(true)
+    expect(commands.isOwner({ platform: 'luckylillia', userId: '12345' })).toBe(true)
+    expect(commands.isOwner({ platform: 'qq', userId: '12345' })).toBe(false)
+    expect(commands.isOwner({ platform: 'qq', userId: '777' })).toBe(true)
+    expect(commands.isOwner({ platform: 'ntqq', userId: '67890' })).toBe(false)
+    expect(commands.isOwner({ platform: 'ntqq' })).toBe(false)
+    app.commands.owners = []
+    expect(commands.isOwner({ platform: 'ntqq', userId: '12345' })).toBe(false)
+    app.commands.owners = ['ntqq:12345']
+    app.ctx.command('whoami').action(({ session }) => commands.isOwner(session) ? 'owner' : 'guest')
+    const bot = app.bot({ platform: 'ntqq' })
+    expect(await bot.receive('whoami', { userId: '12345' })).toEqual(['owner'])
+    expect(await bot.receive('whoami', { userId: '67890' })).toEqual(['guest'])
+  })
+
   it('normalizes owner selectors and drops empty editor rows without changing user ids', () => {
     const config = CommandsSchema({ owners: [
       ' luckylillia:12345 ', 'ntqq:12345', 'qq:openid', 'qq:qqguild:123', '12345',
@@ -110,14 +128,15 @@ describe('central command permissions', () => {
       rank: () => undefined,
       failed: () => {},
     })
-    const register = async (id: string) => {
-      const fiber = await app.ctx.plugin({ inject: ['commands'], apply(ctx) {
+    const register = (id: string) => {
+      const fiber = app.ctx.use({ inject: ['commands'], apply(ctx) {
         ctx.command('login').alias('connect').action(() => id)
       } })
       owners.set(fiber.ctx.fiber, id)
       return fiber
     }
-    const first = await register('first')
+    const first = register('first')
+    await first
     await register('second')
     app.commands.permissions = [{ owner: 'first', command: 'LOGIN', authority: 'owner' }]
     const bot = app.bot()

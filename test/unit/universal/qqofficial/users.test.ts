@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserNames } from '@/plugin/internal/protocol/qq-official/users'
 
@@ -12,7 +12,7 @@ let dir: string
 beforeEach(async () => {
   dir = mkdtempSync(path.join(os.tmpdir(), 'llbot-qq-names-'))
   ctx = new Context()
-  await ctx.plugin(TimerService)
+  await ctx.use(TimerService)
   // What PluginService gives an entry
   Object.defineProperty(ctx, 'storage', { value: { dir: async () => dir }, configurable: true })
 })

@@ -45,7 +45,7 @@ function getModuleDependencies(moduleName: string, basePath = path.join(import.m
 
 // Plugins import these at runtime and must get the very objects the host uses (a second cordis
 // means services, symbols and events no longer line up), so the host loads them from node_modules too.
-const pluginShared = ['cordis', 'cosmokit', 'schemastery', '@standard-schema/spec', '@satorijs/element', '@satorijs/protocol']
+const pluginShared = ['cordis', '@cordisjs/http', '@cordisjs/timer', 'cosmokit', 'schemastery', '@standard-schema/spec', '@satorijs/element', '@satorijs/protocol']
 
 const external = [...new Set([
   'ws',
@@ -67,6 +67,9 @@ export default defineConfig({
   build: {
     sourcemap: true,
     minify: false,
+    // Build as a Node.js server bundle so Vite does not wrap dynamic import() in the browser
+    // preload-helper (whose error handler calls window.dispatchEvent and masks plugin import errors).
+    ssr: true,
     outDir: 'dist',
     target: 'node22',
     rolldownOptions: {
@@ -89,11 +92,16 @@ export default defineConfig({
             { src: './output/builtin-packages/@luckylillia-dev/plugin-webui/lib/webui', dest: 'dist/webui', flatten: false },
             { src: './src/main/config/default_config.json', dest: 'dist/' },
             { src: './package-dist.json', dest: 'dist/', rename: 'package.json' },
-            { src: './doc/更新日志.txt', dest: 'dist/' },
+            { src: './docs/更新日志.txt', dest: 'dist/' },
           ],
         }),
       ],
     },
+  },
+  ssr: {
+    // Bundle everything except the explicit external list in rolldownOptions.external
+    noExternal: true,
+    external: [...external, '@luckylillia-dev/plugin-sdk'],
   },
   resolve: {
     alias: {

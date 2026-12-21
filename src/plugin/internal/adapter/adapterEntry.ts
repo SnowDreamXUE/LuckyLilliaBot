@@ -1,4 +1,5 @@
-import { Context, Plugin } from 'cordis'
+import { Context } from 'cordis'
+import type { Component } from 'cordis'
 import Schema from 'schemastery'
 import { Config as LLBotConfig } from '../../../common/types'
 
@@ -8,10 +9,10 @@ import { Config as LLBotConfig } from '../../../common/types'
  */
 export function adapterEntry<T extends { enable: boolean }>(
   name: string,
-  plugin: Plugin<T> & { inject: string[] },
+  plugin: Component<T> & { inject: string[] },
   Config: Schema,
   fromBotSettings: (config: LLBotConfig) => Partial<T> = () => ({}),
-): Plugin {
+): Component {
   return {
     name,
     inject: ['config', ...plugin.inject],
@@ -19,7 +20,7 @@ export function adapterEntry<T extends { enable: boolean }>(
     // Awaited so that an adapter failing to start fails the entry, not just a child of it
     async apply(ctx: Context, config: Omit<T, 'enable'>) {
       // The entry switch is what turns an adapter on; its `enable` flag only ever says yes now
-      await ctx.plugin(plugin, { ...config, enable: true, ...fromBotSettings(ctx.config.get()) } as T)
+      await ctx.use(plugin, { ...config, enable: true, ...fromBotSettings(ctx.config.get()) } as T)
     },
   }
 }

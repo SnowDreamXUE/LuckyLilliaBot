@@ -3,16 +3,17 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, Fiber, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import Http from '@cordisjs/http'
+import TimerService from '@cordisjs/timer'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { Config as LLBotConfig } from '@/common/types'
 import { DATA_DIR } from '@/common/globalVars'
 import { defaultConfig } from '@/main/config/defaultConfig'
+import Log from '@/main/log'
 import { deepMerge } from '@/common/utils/misc'
 import { builtinPlugins } from '@/plugin/internal'
 import BotsService from '@/universal/bots'
-import HttpService from '@/universal/http'
 import PluginService, { PluginForbiddenError } from '@/plugin/host'
 
 // Both the plugin database and shared package registry use an isolated temporary environment.
@@ -77,13 +78,20 @@ describe('builtin plugins', () => {
     writeFileSync(file, JSON.stringify({ version: 1, entries: [{ id: 'a0000002', name: 'builtin:satori', config: satori }] }))
 
     const ctx = new Context()
-    for (const plugin of [TimerService, HttpService, MockConfig, BotsService]) mounted.push(await ctx.plugin(plugin))
-    mounted.push(await ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins }))
+    // As main.ts mounts them; Log provides ctx.logs, which builtin:logs injects
+    for (const plugin of [Log, TimerService, Http, MockConfig, BotsService]) {
+      const f = ctx.use(plugin)
+      mounted.push(f)
+      await f
+    }
+    const ps = ctx.use(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins })
+    mounted.push(ps)
+    await ps
 
     const id = (name: string) => ctx.plugins.list().find(status => status.name === name)!.id
     const states = () => Object.fromEntries(ctx.plugins.list().map(status => [status.name, status.state]))
     const shell = [
-      'builtin:webui', 'builtin:dashboard', 'builtin:logs', 'builtin:satori', 'builtin:commands', 'builtin:database',
+      'builtin:webui', 'builtin:dashboard', 'builtin:logs', 'builtin:satori', 'builtin:commands', 'builtin:tools', 'builtin:database',
       'builtin:market', 'builtin:proxy', 'builtin:message-order', 'builtin:qq-official',
     ]
     await vi.waitFor(() => expect(shell.map(name => states()[name])).toEqual(shell.map(() => 'active')))
@@ -144,10 +152,12 @@ describe('builtin plugins', () => {
       return new Response('{}', { status: 503 })
     }))
     const ctx = new Context()
-    const timer = await ctx.plugin(TimerService)
-    const bots = await ctx.plugin(BotsService)
+    const timer = ctx.use(TimerService)
+    await timer
+    const bots = ctx.use(BotsService)
     const builtins = builtinPlugins.filter(builtin => builtin.name === 'builtin:qq-official')
-    const service = await ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    const service = ctx.use(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    await service
     try {
       const [enabled] = ctx.plugins.list()
       const id = enabled.id

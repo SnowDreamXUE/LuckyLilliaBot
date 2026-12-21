@@ -1,7 +1,7 @@
 import { Context } from 'cordis'
 import { Hono } from 'hono'
-import { ProxyAgent } from 'undici'
-import type { HttpConfig } from '@luckylillia-dev/plugin-sdk'
+import { HttpError } from '@cordisjs/http'
+import { fetch as undiciFetch, ProxyAgent } from 'undici'
 import { proxyUrlProblem, ProxySchema, type ProxySettings } from './settings'
 
 /** Answers 204 when it is reachable: the usual test that a proxy gets out */
@@ -43,16 +43,16 @@ export function createProxyRoutes(): Hono {
   routes.post('/proxy/test', async (c) => {
     const body = await c.req.json().catch(() => ({})) as { url?: unknown; proxyAgent?: unknown }
     const target = typeof body.url === 'string' && body.url.trim() ? body.url.trim() : DEFAULT_TEST_URL
-    if (!/^https?:\/\//.test(target)) return c.json({ success: false, message: '测试地址要以 http:// 或 https:// 开头' }, 400)
+    if (!/^https?:\/\//.test(target)) return c.json({ success: false, message: '测试地址需以 http:// 或 https:// 开头' }, 400)
     const address = typeof body.proxyAgent === 'string' ? body.proxyAgent.trim() : ''
     const problem = proxyUrlProblem(address)
-    if (problem) return c.json({ success: false, message: `代理地址${problem}` }, 400)
+    if (problem) return c.json({ success: false, message: problem === '代理地址格式无效' ? problem : `代理地址${problem}` }, 400)
     const agent = address ? new ProxyAgent(address) : undefined
     const proxy = address ? withoutPassword(address) : ''
     const started = Date.now()
     try {
-      // Node's fetch takes undici's `dispatcher`, which RequestInit does not declare
-      const response = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(15_000), dispatcher: agent } as RequestInit)
+      // Use undici's own fetch: Node's built-in fetch may carry an older undici that rejects this dispatcher.
+      const response = await undiciFetch(target, { redirect: 'manual', signal: AbortSignal.timeout(15_000), dispatcher: agent })
       await response.body?.cancel()
       return c.json({ success: true, data: { ok: true, status: response.status, latency: Date.now() - started, proxy } })
     } catch (e) {
@@ -75,18 +75,33 @@ export const ProxyTestRoutes = {
 
 export const name = 'proxy'
 export const Config = ProxySchema
+export const inject = ['std:http']
+
+function safeProxyOrigin(raw: string): string {
+  try {
+    const parsed = new URL(raw)
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return ''
+  }
+}
+
+function leafCause(error: unknown): { code?: string; message?: string } {
+  let cause = error as { message?: string; code?: string; cause?: unknown } | undefined
+  while (cause?.cause) cause = cause.cause as typeof cause
+  return cause ?? {}
+}
 
 /**
- * Puts a proxy into the requests of `ctx.http`: the one a request names (`proxyAgent`, `''` for none), else the
+ * Puts a proxy into the requests of `ctx.std.http`: the one a request names (`proxyAgent`, `''` for none), else the
  * address set here. Plain fetch() never passes here, so the bot's own connections stay direct. undici's ProxyAgent
  * covers http, https and socks5 proxies; one per address, so connections to a proxy are reused.
  */
 export function apply(ctx: Context, config: ProxySettings) {
   const agents = new Map<string, ProxyAgent>()
-  const addressOf = (url: URL, http: HttpConfig): string => {
-    const address = http.proxyAgent ?? (isLocal(url) ? '' : config.proxyAgent)
+  const addressOf = (address: string): string => {
     if (!address) return ''
-    // Native clients and fetch must agree. Never expose a credential-bearing URL in validation errors.
+    // Never expose a credential-bearing URL in validation errors.
     if (typeof address !== 'string' || proxyUrlProblem(address)) throw new Error('Invalid proxy address')
     try {
       const parsed = new URL(address)
@@ -95,20 +110,75 @@ export function apply(ctx: Context, config: ProxySettings) {
     } catch { throw new Error('Invalid proxy address') }
     return address
   }
+  const agentOf = (address: string) => {
+    let agent = agents.get(address)
+    if (!agent) agents.set(address, agent = new ctx.std.http.undici.ProxyAgent(address))
+    return agent
+  }
   ctx.effect(() => () => {
     for (const agent of agents.values()) agent.close().catch(() => {})
     agents.clear()
   })
 
-  ctx.on('http/proxy', (url, proxy, http) => {
-    proxy.url = addressOf(url, http)
-  })
+  // Requests naming their own proxyAgent are resolved by @cordisjs/http; registering the extra schemes allows
+  // socks5 proxies there too.
+  ctx.std.http.proxy(['socks5', 'socks', 'socks5h'], url => agentOf(url.href))
 
-  ctx.on('http/fetch-init', (url, init, http) => {
-    const address = addressOf(url, http)
-    if (!address) return
-    let agent = agents.get(address)
-    if (!agent) agents.set(address, agent = new ProxyAgent(address))
-    init.dispatcher = agent
+  const toHttpUrl = (raw: URL | string): URL => {
+    const parsed = raw instanceof URL ? new URL(raw.href) : new URL(String(raw))
+    if (parsed.protocol === 'wss:') parsed.protocol = 'https:'
+    else if (parsed.protocol === 'ws:') parsed.protocol = 'http:'
+    return parsed
+  }
+
+  ctx.on('http/proxy' as never, ((url: URL | string, out?: { url?: string }, http?: { proxyAgent?: string }) => {
+    const httpUrl = toHttpUrl(url)
+    const raw = http?.proxyAgent !== undefined ? http.proxyAgent : (isLocal(httpUrl) ? '' : config.proxyAgent)
+    const addr = addressOf(raw)
+    if (out && typeof out === 'object') out.url = addr
+    return addr
+  }) as never)
+
+  ctx.on('http/fetch-init' as never, ((url: URL | string, init: { dispatcher?: unknown }, http?: { proxyAgent?: string }) => {
+    const httpUrl = toHttpUrl(url)
+    if (http?.proxyAgent !== undefined || isLocal(httpUrl)) return
+    const addr = addressOf(config.proxyAgent)
+    if (addr) init.dispatcher = agentOf(addr)
+  }) as never)
+
+  ctx.on('http/websocket' as never, ((url: URL, init: { dispatcher?: unknown }, http: { proxyAgent?: string }, next: () => WebSocket) => {
+    const httpUrl = toHttpUrl(url)
+    if (http?.proxyAgent === undefined && !isLocal(httpUrl)) {
+      const addr = addressOf(config.proxyAgent)
+      if (addr) init.dispatcher = agentOf(addr)
+    }
+    return next()
+  }) as never)
+
+  ctx.on('http/fetch', async (url, init, http, next) => {
+    if (init.body instanceof FormData) {
+      const headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers as HeadersInit | undefined)
+      if (!headers.has('content-type')) {
+        const encoded = new Response(init.body)
+        const ct = encoded.headers.get('content-type')
+        if (ct) headers.set('content-type', ct)
+        init.headers = headers
+        init.body = await encoded.arrayBuffer()
+      }
+    }
+    if (http.proxyAgent !== undefined || isLocal(url)) return next()
+    const address = addressOf(config.proxyAgent)
+    if (!address) return next()
+    ;(init as RequestInit & { dispatcher?: unknown }).dispatcher = agentOf(address)
+    return next().catch((error) => {
+      if (HttpError.is(error) || init.signal?.aborted) throw error
+      const proxy = safeProxyOrigin(address)
+      const cause = leafCause(error)
+      const reason = cause.code ?? cause.message ?? String(error)
+      const hint = proxy ? `（经代理 ${proxy}，请检查代理设置）` : ''
+      const wrapped = new HttpError(`cannot reach ${url.origin}: ${reason}${hint}`)
+      Object.assign(wrapped, { name: 'HttpError', code: cause.code, cause: error, proxy })
+      throw wrapped
+    })
   })
 }

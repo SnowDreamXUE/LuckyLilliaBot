@@ -4,14 +4,16 @@ import path from 'node:path'
 import h from '@satorijs/element'
 import { Channel } from '@satorijs/protocol'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
 import type { Feature, NeutralEvent, NeutralResource, SendOptions } from '@luckylillia-dev/plugin-sdk'
 import type {
   MessageOptions, SentMessage, TestApp as TestAppApi, TestBot as TestBotApi, TestBotOptions,
 } from '../../packages/plugin-sdk/src/testing'
 import BotsService from './bots'
 import { CommandService, DEFAULT_SETTINGS, type CommandSettings } from './commands'
-import HttpService from './http'
+import { unload } from './cordis'
+import TimerService from '@cordisjs/timer'
+import Http from '@cordisjs/http'
+import { ToolService } from './tools'
 
 // @luckylillia-dev/plugin-sdk/testing (bundled by packages/plugin-sdk/scripts/build-testing.mjs): the neutral layer as
 // the bot runs it, with a bot that only records what it is asked to send
@@ -72,7 +74,7 @@ export async function createTestApp(): Promise<TestAppApi> {
   const ctx = new Context()
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'luckylillia-test-'))
   // What PluginService gives entries; here every plugin shares the one directory
-  ctx.accessor('storage', {
+  ctx.reflect.accessor('storage', {
     get: () => ({
       dir: async (scope: string = 'global', bot?: string | { sid: string }) => {
         const sid = typeof bot === 'string' ? bot : bot?.sid
@@ -82,13 +84,16 @@ export async function createTestApp(): Promise<TestAppApi> {
       },
     }),
   })
-  await ctx.plugin(TimerService)
-  await ctx.plugin(HttpService)
-  await ctx.plugin(BotsService)
+  // As the bot mounts it: std:timer
+  const timers = ctx.use(TimerService)
+  await timers
+  await ctx.use(Http)
+  await ctx.use(BotsService)
   const settings: { current: CommandSettings } = { current: {
     ...DEFAULT_SETTINGS, prefixes: [...DEFAULT_SETTINGS.prefixes], owners: [], aliases: [], permissions: [],
   } }
-  await ctx.plugin(CommandService, settings)
+  await ctx.use(CommandService, settings)
+  await ctx.use(ToolService)
   return {
     ctx,
     commands: settings.current,
@@ -99,10 +104,11 @@ export async function createTestApp(): Promise<TestAppApi> {
       return bot
     },
     async dispose() {
-      await ctx.registry.delete(CommandService)
-      await ctx.registry.delete(BotsService)
-      await ctx.registry.delete(HttpService)
-      await ctx.registry.delete(TimerService)
+      await unload(ctx, ToolService)
+      await unload(ctx, CommandService)
+      await unload(ctx, BotsService)
+      await unload(ctx, Http)
+      await timers.dispose()
       rmSync(dataDir, { recursive: true, force: true })
     },
   }

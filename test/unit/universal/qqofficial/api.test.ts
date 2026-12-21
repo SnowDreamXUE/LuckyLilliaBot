@@ -1,5 +1,5 @@
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiBase, CredentialError, QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'
 
@@ -18,7 +18,7 @@ beforeEach(async () => {
   })
   vi.stubGlobal('fetch', fetchMock)
   ctx = new Context()
-  await ctx.plugin(TimerService)
+  await ctx.use(TimerService)
 })
 
 afterEach(() => {

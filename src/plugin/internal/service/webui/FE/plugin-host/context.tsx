@@ -200,7 +200,7 @@ export class PluginBoundary extends React.Component<BoundaryProps, { error: Erro
     if (this.state.error && passThrough !== undefined) return passThrough
     if (this.state.error) {
       const plugin = usePluginList.getState().plugins?.find(entry => entry.name === owner)
-      const text = `插件「${plugin ? pluginTitle(plugin) : owner}」的界面出错了：${this.state.error.message}`
+      const text = `插件 ${plugin ? pluginTitle(plugin) : owner} 界面渲染出错：${this.state.error.message}`
       if (inline) {
         return (
           <span className="inline-flex items-center gap-2 max-w-full text-xs text-red-500" title={text}>
@@ -212,8 +212,8 @@ export class PluginBoundary extends React.Component<BoundaryProps, { error: Erro
       }
       return (
         <div className="card p-4 text-sm space-y-2">
-          <p className="text-red-500">{text}</p>
-          <button type="button" onClick={this.retry} className="btn-glass text-xs px-3 py-1.5">重试</button>
+          <p className="text-red-500 break-words [overflow-wrap:anywhere]">{text}</p>
+          <button type="button" onClick={this.retry} className="btn-glass text-xs px-3 py-1.5 whitespace-nowrap">重试</button>
         </div>
       )
     }

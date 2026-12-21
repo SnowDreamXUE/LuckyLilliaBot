@@ -14,13 +14,14 @@ import {
 import Log from './log'
 import { Config as LLBotConfig } from '../common/types'
 import { Context } from 'cordis'
+import type { Exporter } from 'cordis'
 import { DATA_DIR, LOG_DIR, TEMP_DIR } from '../common/globalVars'
 import { existsSync, mkdirSync } from 'node:fs'
 import { version } from '../version'
 import { getPluginDirs, isPluginHmr } from '@/common/utils/environment'
-import { setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
-import LoggerConsole from '@cordisjs/plugin-logger-console'
-import TimerService from '@cordisjs/plugin-timer'
+import { formatHex, setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
+import LoggerConsole from '@cordisjs/logger-console'
+import TimerService from '@cordisjs/timer'
 import ConfigService from './config'
 import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages, migrateWebuiToken } from './config/migrate'
 import { lockInstance } from './instanceLock'
@@ -28,8 +29,9 @@ import { currentInstance, InstanceChoice } from '@/common/instance'
 import { configPaths } from '@/common/configPaths'
 import PluginService from '../plugin/host'
 import BotsService from '../universal/bots'
-import HttpService from '../universal/http'
+import Http from '@cordisjs/http'
 import { builtinPlugins } from '../plugin/internal'
+import { registerLegacyStdAliases } from '@/common/utils/http'
 import { installFFmpegBridge } from '@/common/utils/ffmpeg'
 import * as CoreUpdate from './coreUpdate'
 
@@ -39,39 +41,47 @@ declare module 'cordis' {
   }
 }
 
-function applyLogLevel(ctx: Context): void {
+/** The exporters whose threshold follows the config: cordis 4 no longer lists a logger's exporters */
+function applyLogLevel(exporters: readonly Exporter[]): void {
   const level = getLogLevel()
-  ctx.logger.exporters.forEach((exp) => {
-    exp.levels = { ...exp.levels, default: level }
-  })
+  for (const exporter of exporters) {
+    exporter.levels = { ...exporter.levels, default: level }
+  }
 }
 
 async function onLoad() {
   if (!existsSync(LOG_DIR)) {
-    mkdirSync(LOG_DIR)
+    mkdirSync(LOG_DIR, { recursive: true })
   }
 
   if (!existsSync(TEMP_DIR)) {
-    mkdirSync(TEMP_DIR)
+    mkdirSync(TEMP_DIR, { recursive: true })
   }
 
   const pluginDir = path.join(DATA_DIR, 'plugins')
   if (!existsSync(pluginDir)) {
-    mkdirSync(pluginDir)
+    mkdirSync(pluginDir, { recursive: true })
   }
 
   const ctx = new Context()
   installFFmpegBridge(ctx)
   const stop = installHostLifecycle(() => ctx.fiber.dispose(), error => getLogger('main').error(error))
 
-  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved)
-  await ctx.plugin(Log)
-  await ctx.plugin(LoggerConsole, {
+  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved).
+  // Log also provides ctx.logs, here rather than in builtin:logs so it stays up with the WebUI off
+  const log = await ctx.use(Log)
+  const consoleExporter = await ctx.use(LoggerConsole, {
     // 2 = INFO, 3 = DEBUG
     levels: {
       default: getLogLevel()
     }
   })
+  const exporters: Exporter[] = []
+  for (const exporter of [log, consoleExporter]) {
+    if (!exporter) continue
+    formatHex(exporter)
+    exporters.push(exporter)
+  }
   bindLoggerFactory((name) => ctx.logger(name))
   const startupFailed = async (error: unknown): Promise<never> => {
     ctx.logger('main').error(startupPluginError(error))
@@ -107,14 +117,15 @@ async function onLoad() {
     process.exit(1)
   }
   ctx.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
-  // PluginService injects timer. Cordis await() returns immediately for a PENDING fiber, so make this dependency
-  // active before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
-  await ctx.plugin(TimerService)
-  ctx.plugin(HttpService)
-  ctx.plugin(ConfigService)
-  ctx.plugin(BotsService)
+  // PluginService injects std:timer. Cordis settles a PENDING fiber immediately, so make this dependency active
+  // before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
+  await ctx.use(TimerService)
+  await ctx.use(Http)
+  await registerLegacyStdAliases(ctx)
+  ctx.use(ConfigService)
+  ctx.use(BotsService)
   // Builtins and optional npm protocol/adapter packages share the same entry lifecycle.
-  const plugins = ctx.plugin(PluginService, {
+  const plugins = ctx.use(PluginService, {
     file: configPaths.plugins(),
     dataDir: configPaths.pluginData(),
     hostDataDir: configPaths.sharedPluginData(),
@@ -124,7 +135,7 @@ async function onLoad() {
     trust: true,
   })
   // Reads the market's npm registries; waits for the plugin service like the builtins do
-  ctx.plugin(CoreUpdate)
+  ctx.use(CoreUpdate)
 
   // The settings are the instance's, fixed at startup: applied now and watched from here on
   ctx.inject(['config'], (ctx) => {
@@ -132,8 +143,8 @@ async function onLoad() {
     ctx.logger.info(redactStartupArgv(process.argv))
     const config = ctx.config.get()
     setConfigLogLevel(config.logLevel)
-    applyLogLevel(ctx)
-    ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(ctx) })
+    applyLogLevel(exporters)
+    ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(exporters) })
     ctx.config.listenChange(c => {
       ctx.parallel('llob/config-updated', c)
     })

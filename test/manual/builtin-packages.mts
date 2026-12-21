@@ -8,7 +8,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const outside = await mkdtemp(path.join(os.tmpdir(), 'llbot-builtin-npm-'))
@@ -24,9 +23,10 @@ let code = 0
 try {
   // Host modules must first evaluate under the isolated cwd, including configuration and native data paths.
   const [{ builtinPlugins }, { default: PluginService }, { default: BotsService }, { default: ConfigService },
-    { Installer }, { readLocalPackage }, { SHARED_SPECIFIERS }] = await Promise.all([
+    { default: TimerService }, { Installer }, { readLocalPackage }, { SHARED_SPECIFIERS }] = await Promise.all([
     import('../../src/plugin/internal/index.ts'), import('../../src/plugin/host/index.ts'),
     import('../../src/universal/bots.ts'), import('../../src/main/config/index.ts'),
+    import('@cordisjs/timer'),
     import('../../src/plugin/internal/tool/market/installer.ts'), import('../../src/plugin/internal/tool/market/archive.ts'),
     import('../../src/plugin/host/resolve-hook.ts'),
   ])
@@ -39,10 +39,10 @@ try {
 
   const boot = async () => {
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(ConfigService)
-    await ctx.plugin(BotsService)
-    await ctx.plugin(PluginService, { file: path.join(outside, 'data/plugins.json'), roots: [pluginRoot], builtins: selected })
+    await ctx.use(TimerService)
+    await ctx.use(ConfigService)
+    await ctx.use(BotsService)
+    await ctx.use(PluginService, { file: path.join(outside, 'data/plugins.json'), roots: [pluginRoot], builtins: selected })
     const deadline = Date.now() + 15_000
     while (ctx.plugins.list().some(item => item.state !== 'active') || !ctx.get('webuiServer')?.port || !ctx.get('commands')) {
       assert(Date.now() < deadline, JSON.stringify({ plugins: ctx.plugins.list(), webui: ctx.config.get().webui }))

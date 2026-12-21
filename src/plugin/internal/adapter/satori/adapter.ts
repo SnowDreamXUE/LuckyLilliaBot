@@ -3,10 +3,11 @@ import { Service, Context } from 'cordis'
 import type { Bot, FetchHandler, SatoriService } from '@luckylillia-dev/plugin-sdk'
 import { SatoriConfig } from '@/common/types'
 import { SatoriServer } from './server'
-import { featuresOf, toWire, wirePlatform } from './wire'
+import { adapterName, featuresOf, toWire } from './wire'
 import { ObjectToSnake } from 'ts-case-convert'
 
-type WireEvent = ObjectToSnake<Universal.Event> & { id: number }
+/** ts-case-convert folds the protocol's legacy `_type` field into `type`, which would make the type optional */
+type WireEvent = ObjectToSnake<Omit<Universal.Event, '_type'>> & { id: number }
 
 /**
  * The bots of the neutral layer (ctx.bots), every one of them, as Satori logins: events from bot/session, API calls
@@ -36,7 +37,7 @@ class SatoriAdapter extends Service implements SatoriService {
     this.ctx.on('bot/status', (bot) => {
       const removed = this.ctx.bots.get(bot.sid) !== bot
       const type = removed ? 'login-removed' : this.loginSns.has(bot.sid) ? 'login-updated' : 'login-added'
-      this.dispatch(bot, { type, self_id: bot.selfId, platform: wirePlatform(bot.platform), timestamp: Date.now(), login: this.login(bot) } as WireEvent)
+      this.dispatch(bot, { type, self_id: bot.selfId, platform: bot.platform, timestamp: Date.now(), login: this.login(bot) } as WireEvent)
       if (removed) this.loginSns.delete(bot.sid)
     })
     return () => this.server.stop()
@@ -57,8 +58,8 @@ class SatoriAdapter extends Service implements SatoriService {
   login(bot: Bot): ObjectToSnake<Universal.Login> {
     return {
       sn: this.loginSn(bot),
-      adapter: wirePlatform(bot.platform),
-      platform: wirePlatform(bot.platform),
+      adapter: adapterName(bot.platform),
+      platform: bot.platform,
       user: toWire(bot.user ?? { id: bot.selfId }, bot.platform),
       status: bot.status,
       features: featuresOf(bot),
@@ -72,7 +73,7 @@ class SatoriAdapter extends Service implements SatoriService {
     // always sent alongside sn
     const login = event.type.startsWith('login-')
       ? event.login
-      : { sn: this.loginSn(bot), user: toWire(bot.user ?? { id: bot.selfId }, bot.platform), platform: wirePlatform(bot.platform) }
+      : { sn: this.loginSn(bot), user: toWire(bot.user ?? { id: bot.selfId }, bot.platform), platform: bot.platform }
     this.server.dispatch({ ...event, id: sn, sn, login } as WireEvent)
   }
 }

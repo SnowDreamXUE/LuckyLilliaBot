@@ -1,6 +1,6 @@
 import { Status } from '@satorijs/protocol'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CredentialError, QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'
@@ -20,7 +20,7 @@ let gateway: Gateway | undefined
 
 beforeEach(async () => {
   ctx = new Context()
-  await ctx.plugin(TimerService)
+  await ctx.use(TimerService)
   connections = []
   onConnection = () => {}
   wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })

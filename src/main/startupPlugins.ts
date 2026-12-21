@@ -1,10 +1,17 @@
 import path from 'node:path'
+import { fetchThrough } from '@/common/utils/http'
 import { realpathSync } from 'node:fs'
 import { Context } from 'cordis'
 import { isPlainObject } from '@/common/schema/diff'
-import { parseJsonLike, type ConfigPatch } from '@/common/schema/patch'
+import { ConfigPatchError, parseJsonLike, type ConfigPatch } from '@/common/schema/patch'
 import type { LaunchSetting } from '@luckylillia-dev/plugin-sdk'
-import type { PluginStatus } from '@/plugin/host'
+import {
+  PluginConfigError,
+  PluginForbiddenError,
+  PluginNotFoundError,
+  PluginTrustRequiredError,
+  type PluginStatus,
+} from '@/plugin/host'
 import { currentPackageName, RENAMED_PACKAGES } from '@/plugin/host/renamed'
 import { Market } from '@/plugin/internal/tool/market/index'
 import { isPackageName, Registries } from '@/plugin/internal/tool/market/registry'
@@ -86,18 +93,18 @@ export function parsePluginConfigSpec(raw: string): StartupPluginConfig {
   const { plugin: rawPlugin, fieldPath } = splitConfigTarget(lhs)
   const plugin = rawPlugin.trim()
   if (plugin.startsWith('builtin:')) {
-    if (!BUILTIN_NAME.test(plugin)) throw new Error(`--plugin-config 插件名「${plugin}」无效`)
+    if (!BUILTIN_NAME.test(plugin)) throw new Error(`--plugin-config 插件名 ${plugin} 无效`)
   } else if (!isPackageName(plugin)) {
-    throw new Error(`--plugin-config 插件名「${plugin}」无效，请填写短名、builtin:<名称> 或 npm 包名`)
+    throw new Error(`--plugin-config 插件名 ${plugin} 无效，请填写短名、builtin:<名称> 或 npm 包名`)
   }
   const normalizedPlugin = plugin.startsWith('builtin:') ? plugin : currentPackageName(plugin)
 
   if (fieldPath !== undefined) {
     const trimmedPath = fieldPath.trim()
-    if (!trimmedPath) throw new Error(`--plugin-config「${lhs}」缺少字段名`)
+    if (!trimmedPath) throw new Error(`--plugin-config ${lhs} 缺少字段名`)
     const segments = trimmedPath.split('.')
     if (segments.some(segment => !segment || FORBIDDEN_PATH_SEGMENTS.has(segment))) {
-      throw new Error(`--plugin-config 字段路径「${trimmedPath}」无效`)
+      throw new Error(`--plugin-config 字段路径 ${trimmedPath} 无效`)
     }
     return { plugin: normalizedPlugin, patch: { kind: 'set', path: segments, raw: rhs } }
   }
@@ -224,7 +231,7 @@ function declarations(sources: readonly PluginLaunchSource[], kind: Kind, warn: 
 function pathPatch(target: string, fieldPath: string, raw: string, name: string): StartupPluginConfig {
   const segments = fieldPath.trim().split('.')
   if (segments.some(segment => !segment || FORBIDDEN_PATH_SEGMENTS.has(segment))) {
-    throw new Error(`${target} 的 ${name} 对应的字段「${fieldPath}」无效`)
+    throw new Error(`${target} 的 ${name} 对应的字段 ${fieldPath} 无效`)
   }
   return { plugin: target, patch: { kind: 'set', path: segments, raw } }
 }
@@ -359,7 +366,7 @@ export function resolvePluginConfigTarget(
   if (rawTarget.startsWith('builtin:')) {
     if (builtins.includes(rawTarget)) return rawTarget
     const names = builtins.map(name => name.slice('builtin:'.length)).join('、')
-    throw new Error(`找不到内置插件「${rawTarget}」，可用内置插件：${names}`)
+    throw new Error(`找不到内置插件 ${rawTarget}，可用内置插件：${names}`)
   }
   const canonical = currentPackageName(rawTarget)
   if (canonical.includes('/')) return canonical
@@ -384,7 +391,7 @@ export function resolvePluginConfigTarget(
   })
   if (suffixMatches.length === 1) return suffixMatches[0]
   if (suffixMatches.length > 1) {
-    throw new Error(`插件短名「${rawTarget}」匹配到多个插件（${suffixMatches.join('、')}），请填写完整包名`)
+    throw new Error(`插件短名 ${rawTarget} 匹配到多个插件（${suffixMatches.join('、')}），请填写完整包名`)
   }
 
   for (const candidate of officialCandidates) {
@@ -402,7 +409,17 @@ function summarizePatches(patches: readonly ConfigPatch[]): string {
   return [...keys].join('、') || '配置'
 }
 
-type RequestedInstaller = Pick<Market, 'ensureRequested'>
+type RequestedInstaller = Pick<Market, 'ensureRequested'> & Partial<Pick<Market, 'updateRequested'>>
+
+function isRecoverablePluginFailure(error: unknown): boolean {
+  return !(
+    error instanceof ConfigPatchError
+    || error instanceof PluginConfigError
+    || error instanceof PluginForbiddenError
+    || error instanceof PluginNotFoundError
+    || error instanceof PluginTrustRequiredError
+  )
+}
 
 /** Do not include registry credentials or signed tarball queries in startup errors. */
 export function startupPluginError(error: unknown): string {
@@ -424,7 +441,7 @@ function installer(ctx: Context): RequestedInstaller {
   let root = path.resolve(first)
   try { root = realpathSync(root) } catch { /* the installer creates a missing root */ }
   const config = new MarketSchema(ctx.plugins.entrySettings('builtin:market')?.config as MarketSettings | undefined)
-  return new Market(ctx, new Registries(registriesOf(config), (url, init) => ctx.http.fetch(url, init)), root)
+  return new Market(ctx, new Registries(registriesOf(config), (url, init) => fetchThrough(ctx.std.http, url, init)), root)
 }
 
 /** CLI selection explicitly authorizes trust for requested packages and their required plugin dependencies. */
@@ -495,37 +512,75 @@ export async function startRequestedPlugins(
   if (packageTargets.size) {
     const market = source ?? installer(ctx)
     const completed = new Set<string>()
+    const retried = new Set<string>()
+    const launchPatchesFor = (targets: readonly string[]) => {
+      const patches = new Map<string, ConfigPatch[]>()
+      for (const item of installedLaunch?.(targets.filter(name => !completed.has(name))) ?? []) {
+        if (!item.plugin.startsWith('builtin:')) {
+          patches.set(item.plugin, [...patches.get(item.plugin) ?? [], item.patch])
+        }
+      }
+      return patches
+    }
+    const activate = async (name: string, fromLaunch: Map<string, ConfigPatch[]>) => {
+      const patches = [...fromLaunch.get(name) ?? [], ...packagePatches.get(name) ?? []]
+      const entries = ctx.plugins.list().filter(entry => entry.name === name || entry.packageName === name)
+      if (!entries.length) {
+        if (patches.length) {
+          const created = await ctx.plugins.add(name, undefined, { trust: true, disabled: true })
+          await ctx.plugins.patchConfig(created.id, patches, { enabled: true })
+          logger.info(`${name} 已应用命令行配置（${summarizePatches(patches)}）`)
+          check(await ctx.plugins.enable(created.id, { trust: true }))
+        } else {
+          check(await ctx.plugins.add(name, undefined, { trust: true }))
+        }
+      } else {
+        // Preserve multi-entry choices: keep all previously enabled entries, otherwise enable the first saved one.
+        const enabled = entries.filter(entry => !entry.disabled)
+        const targets = enabled.length ? enabled : entries.slice(0, 1)
+        for (const entry of targets) {
+          if (patches.length) {
+            await ctx.plugins.patchConfig(entry.id, patches, { enabled: true })
+            logger.info(`${name} 已应用命令行配置（${summarizePatches(patches)}）`)
+          }
+          check(await ctx.plugins.enable(entry.id, { trust: true }))
+        }
+      }
+    }
+
     for (const requested of packageTargets) {
       try {
         const plan = await market.ensureRequested(requested)
-        const fromLaunch = new Map<string, ConfigPatch[]>()
-        for (const item of installedLaunch?.(plan.names.filter(name => !completed.has(name))) ?? []) {
-          if (!item.plugin.startsWith('builtin:')) fromLaunch.set(item.plugin, [...fromLaunch.get(item.plugin) ?? [], item.patch])
-        }
+        const justInstalled = new Set(plan.installed.map(item => currentPackageName(item.name)))
+        const fromLaunch = launchPatchesFor(plan.names)
         for (const name of plan.names) {
           if (completed.has(name)) continue
-          const patches = [...fromLaunch.get(name) ?? [], ...packagePatches.get(name) ?? []]
-          const entries = ctx.plugins.list().filter(entry => entry.name === name || entry.packageName === name)
-          if (!entries.length) {
-            if (patches?.length) {
-              const created = await ctx.plugins.add(name, undefined, { trust: true, disabled: true })
-              await ctx.plugins.patchConfig(created.id, patches, { enabled: true })
-              logger.info(`${name} 已应用命令行配置（${summarizePatches(patches)}）`)
-              check(await ctx.plugins.enable(created.id, { trust: true }))
-            } else {
-              check(await ctx.plugins.add(name, undefined, { trust: true }))
+          try {
+            await activate(name, fromLaunch)
+          } catch (error) {
+            const canonical = currentPackageName(name)
+            if (!market.updateRequested || justInstalled.has(canonical) || retried.has(canonical) || !isRecoverablePluginFailure(error)) {
+              throw error
             }
-          } else {
-            // Preserve multi-entry choices: keep all previously enabled entries, otherwise enable the first saved one.
-            const enabled = entries.filter(entry => !entry.disabled)
-            const targets = enabled.length ? enabled : entries.slice(0, 1)
-            for (const entry of targets) {
-              if (patches?.length) {
-                await ctx.plugins.patchConfig(entry.id, patches, { enabled: true })
-                logger.info(`${name} 已应用命令行配置（${summarizePatches(patches)}）`)
-              }
-              check(await ctx.plugins.enable(entry.id, { trust: true }))
+            retried.add(canonical)
+            logger.warn(`${name} 启动失败（${startupPluginError(error)}），尝试从插件市场更新后重试`)
+            let updated: Awaited<ReturnType<NonNullable<RequestedInstaller['updateRequested']>>>
+            try {
+              updated = await market.updateRequested(name)
+            } catch (updateError) {
+              logger.warn(`${name} 自动更新失败：${startupPluginError(updateError)}`)
+              throw error
             }
+            if (!updated) throw error
+            const updatedVersion = updated.installed.find(item => currentPackageName(item.name) === canonical)?.version
+            logger.info(`${name} 已自动更新${updatedVersion ? `至 ${updatedVersion}` : ''}，重新启用`)
+            const updatedLaunch = launchPatchesFor(updated.names)
+            for (const nextName of updated.names) {
+              if (completed.has(nextName)) continue
+              await activate(nextName, updatedLaunch)
+              completed.add(nextName)
+            }
+            continue
           }
           completed.add(name)
         }

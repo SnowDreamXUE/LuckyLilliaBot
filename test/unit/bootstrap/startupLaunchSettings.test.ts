@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import Schema from 'schemastery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PluginService, { type BuiltinPlugin } from '@/plugin/host'
@@ -153,8 +153,8 @@ describe('applying launch settings at startup', () => {
       ],
     }))
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(PluginService, {
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, {
       file: pluginsFile,
       dataDir: path.join(dir, 'plugin-data'),
       roots: [root],
@@ -180,8 +180,8 @@ describe('applying launch settings at startup', () => {
     const pluginsFile = path.join(dir, 'plugins.json')
     writeFileSync(pluginsFile, JSON.stringify({ version: 1, entries: [] }))
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    await ctx.plugin(PluginService, { file: pluginsFile, dataDir: path.join(dir, 'plugin-data'), roots: [root], builtins: [], trust: true })
+    await ctx.use(TimerService)
+    await ctx.use(PluginService, { file: pluginsFile, dataDir: path.join(dir, 'plugin-data'), roots: [root], builtins: [], trust: true })
 
     const started: unknown[] = []
     ;(globalThis as Record<string, unknown>).__testNtStarts = started
